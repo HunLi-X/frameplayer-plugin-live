@@ -1,5 +1,5 @@
 {
-  "manifest.name": "Live Demo (Huya · Bilibili)",
+  "manifest.name": "Huya · Bilibili Live",
   "manifest.description": "Browse and watch public live rooms on Huya and Bilibili, with per-room quality selection. Only free, public rooms; Bilibili source/4K uses the viewer's own cookie.",
   "section.live": "Live",
   "why.net": "To read room information and stream addresses.",
