@@ -1,14 +1,14 @@
-# 每次 push main 自动递增 patch 版本号打 tag（v0.0.1 起），构建 .fpplugin，
-# 发布到 Release，并输出可直接用于 Frame Player 2 更新的 ?url=&hash= 链接。
+# 每次 push main 自动递增版本号（+0.0.1），同步写入 plugin.json / package.json，
+# 打同名 tag（vX.Y.Z）、构建 .fpplugin、发布到 Release，并输出更新链接。
 main:
   push:
     - docker:
         image: oven/bun:1.5-slim
       stages:
-        - name: calc tag
-          image: cnbcool/cnb-cli:latest
+        - name: bump version
           script: |
-            TAGS_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page-size 100 -v)
+            TAGS_JSON=$(curl -fsS -H "Accept: application/json" -H "Authorization: Bearer $CNB_TOKEN" \
+              "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/git/tags?page_size=100")
             NEW_TAG=$(printf '%s' "$TAGS_JSON" | node -e '
               let s = "";
               process.stdin.on("data", c => s += c);
@@ -30,10 +30,28 @@ main:
                 process.stdout.write(`v${maj}.${min}.${pat + 1}`);
               });
             ')
+            VER=${NEW_TAG#v}
             echo "##[set-output tag=$NEW_TAG]"
-            echo "Next tag: $NEW_TAG"
+            echo "##[set-output version=$VER]"
+            echo "Next version: $VER (tag $NEW_TAG)"
+            for f in plugin.json package.json; do
+              node -e '
+                const fs = require("fs");
+                const f = process.argv[1], ver = process.argv[2];
+                const s = fs.readFileSync(f, "utf8");
+                const out = s.replace(/("version":\s*")[^"]+(")/, `$1${ver}$2`);
+                if (out === s) { console.error(`version not found in ${f}`); process.exit(1); }
+                fs.writeFileSync(f, out);
+              ' "$f" "$VER"
+            done
+            git add plugin.json package.json
+            git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
+              { echo "version bump commit failed"; exit 1; }
+            echo "##[set-output commit=$(git rev-parse HEAD)]"
           exports:
             tag: NEW_TAG
+            version: NEW_VERSION
+            commit: BUMP_COMMIT
 
         - name: install dependencies
           script: bun install --frozen-lockfile
@@ -54,7 +72,7 @@ main:
             if cnb git get-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v >/dev/null 2>&1; then
               echo "Tag $NEW_TAG already exists, reusing it"
             else
-              cnb git create-tag --repo "$CNB_REPO_SLUG" --name "$NEW_TAG" --target "$CNB_COMMIT"
+              cnb git create-tag --repo "$CNB_REPO_SLUG" --name "$NEW_TAG" --target "$BUMP_COMMIT"
             fi
             EXISTING_RELEASE=$(cnb releases get-release-by-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v 2>/dev/null || true)
             RELEASE_ID=$(printf "%s" "$EXISTING_RELEASE" | node -e '
@@ -70,7 +88,7 @@ main:
             if [ -n "$RELEASE_ID" ]; then
               cnb releases patch-release --repo "$CNB_REPO_SLUG" --release-id "$RELEASE_ID" --name "$NEW_TAG" --make-latest true --body "$NOTES"
             else
-              cnb releases post-release --repo "$CNB_REPO_SLUG" --tag-name "$NEW_TAG" --name "$NEW_TAG" --target-commitish "$CNB_COMMIT" --make-latest true --body "$NOTES"
+              cnb releases post-release --repo "$CNB_REPO_SLUG" --tag-name "$NEW_TAG" --name "$NEW_TAG" --target-commitish "$BUMP_COMMIT" --make-latest true --body "$NOTES"
             fi
 
         - name: upload fpplugin to release
