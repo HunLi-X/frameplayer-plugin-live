@@ -15,16 +15,16 @@ v*.*.*:
             VER=${NEW_TAG#v}
             echo "Tag: $NEW_TAG, version: $VER"
             for f in plugin.json package.json; do
-              PLUGIN_VERSION="$VER" node -e '
+              PLUGIN_FILE="$f" PLUGIN_VERSION="$VER" bun -e '
                 const fs = require("fs");
-                const f = process.argv[1], ver = process.env.PLUGIN_VERSION;
+                const f = process.env.PLUGIN_FILE, ver = process.env.PLUGIN_VERSION;
                 const s = fs.readFileSync(f, "utf8");
                 const out = s.replace(/("version":\s*")[^"]+(")/, (m, pre, post) => pre + ver + post);
                 if (out === s && !s.includes(`"version": "${ver}"`)) {
                   console.error(`version not found in ${f}`); process.exit(1);
                 }
                 fs.writeFileSync(f, out);
-              ' "$f"
+              '
             done
             if ! git diff --quiet -- plugin.json package.json; then
               git add plugin.json package.json
@@ -53,7 +53,7 @@ v*.*.*:
             NOTES=$(tail -n 1 pack.txt 2>/dev/null || true)
             NOTES="${NOTES:-Release $NEW_TAG}"
             EXISTING_RELEASE=$(cnb releases get-release-by-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v 2>/dev/null || true)
-            RELEASE_ID=$(printf "%s" "$EXISTING_RELEASE" | node -e '
+            RELEASE_ID=$(printf "%s" "$EXISTING_RELEASE" | bun -e '
               let s = "";
               process.stdin.on("data", c => s += c);
               process.stdin.on("end", () => {
@@ -83,7 +83,7 @@ v*.*.*:
             HASH=$(grep -oE 'sha256:[0-9a-f]{64}' pack.txt | tail -n 1 || true)
             [ -n "$HASH" ] || { echo "missing sha256 from pack"; exit 1; }
             URL="$CNB_WEB_ENDPOINT/$CNB_REPO_SLUG/-/releases/download/$NEW_TAG/$PKG"
-            LINK="frameplayer2://plugin/install?url=$(bun -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$URL")&hash=$HASH"
+            LINK="frameplayer2://plugin/install?url=$(UPDATE_URL="$URL" bun -e 'process.stdout.write(encodeURIComponent(process.env.UPDATE_URL))')&hash=$HASH"
             echo "##[set-output update_link=base64,$(printf '%s' "$LINK" | base64 -w 0)]"
             echo "Update link: $LINK"
           exports:
