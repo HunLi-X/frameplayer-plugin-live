@@ -1,39 +1,19 @@
-# 每次 push main 自动递增版本号（+0.0.1），同步写入 plugin.json / package.json，
-# 打同名 tag（vX.Y.Z）、构建 .fpplugin、发布到 Release，并输出更新链接。
-main:
-  push:
+# 版本以 tag（vX.Y.Z）为唯一来源：创建 tag -> tag_push 触发构建，
+# 从 tag 读取版本号写入 plugin.json / package.json，
+# 构建 .fpplugin、发布同名 Release、输出更新链接。
+v*.*.*:
+  tag_push:
     - docker:
         image: oven/bun:1.5-slim
       stages:
-        - name: bump version
-          image: cnbcool/cnb-cli:latest
+        - name: sync version from tag
           script: |
-            TAGS_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page-size 100 -v)
-            NEW_TAG=$(printf '%s' "$TAGS_JSON" | node -e '
-              let s = "";
-              process.stdin.on("data", c => s += c);
-              process.stdin.on("end", () => {
-                let raw = [];
-                try { raw = JSON.parse(s); } catch {}
-                if (!Array.isArray(raw) && raw && Array.isArray(raw.data)) raw = raw.data;
-                const tags = (Array.isArray(raw) ? raw : [])
-                  .map(t => typeof t === "string" ? t : t.name)
-                  .filter(n => typeof n === "string" && /^v\d+\.\d+\.\d+$/.test(n));
-                tags.sort((a, b) => {
-                  const x = a.slice(1).split(".").map(Number);
-                  const y = b.slice(1).split(".").map(Number);
-                  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
-                  return 0;
-                });
-                const last = tags[tags.length - 1] || "v0.0.0";
-                const [maj, min, pat] = last.slice(1).split(".").map(Number);
-                process.stdout.write(`v${maj}.${min}.${pat + 1}`);
-              });
-            ')
+            NEW_TAG="$CNB_BRANCH"
+            if ! printf '%s' "$NEW_TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Invalid version tag: $NEW_TAG"; exit 1
+            fi
             VER=${NEW_TAG#v}
-            echo "##[set-output tag=$NEW_TAG]"
-            echo "##[set-output version=$VER]"
-            echo "Next version: $VER (tag $NEW_TAG)"
+            echo "Tag: $NEW_TAG, version: $VER"
             for f in plugin.json package.json; do
               node -e '
                 const fs = require("fs");
@@ -46,20 +26,14 @@ main:
                 fs.writeFileSync(f, out);
               ' "$f" "$VER"
             done
-            BUMP_COMMIT="$CNB_COMMIT"
             if ! git diff --quiet -- plugin.json package.json; then
               git add plugin.json package.json
               git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
-                { echo "version bump commit failed"; exit 1; }
-              BUMP_COMMIT=$(git rev-parse HEAD)
+                { echo "version sync commit failed"; exit 1; }
+              echo "Committed version $VER"
             else
-              echo "Version already $VER, skip bump commit"
+              echo "Version already $VER, nothing to commit"
             fi
-            echo "##[set-output commit=$BUMP_COMMIT]"
-          exports:
-            tag: NEW_TAG
-            version: NEW_VERSION
-            commit: BUMP_COMMIT
 
         - name: install dependencies
           script: bun install --frozen-lockfile
@@ -72,16 +46,12 @@ main:
             bun run pack | tee pack.txt
             ls -l dist/*.fpplugin
 
-        - name: create tag and release
+        - name: create or update release
           image: cnbcool/cnb-cli:latest
           script: |
+            NEW_TAG="$CNB_BRANCH"
             NOTES=$(tail -n 1 pack.txt 2>/dev/null || true)
             NOTES="${NOTES:-Release $NEW_TAG}"
-            if cnb git get-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v >/dev/null 2>&1; then
-              echo "Tag $NEW_TAG already exists, reusing it"
-            else
-              cnb git create-tag --repo "$CNB_REPO_SLUG" --name "$NEW_TAG" --target "$BUMP_COMMIT"
-            fi
             EXISTING_RELEASE=$(cnb releases get-release-by-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v 2>/dev/null || true)
             RELEASE_ID=$(printf "%s" "$EXISTING_RELEASE" | node -e '
               let s = "";
@@ -96,18 +66,19 @@ main:
             if [ -n "$RELEASE_ID" ]; then
               cnb releases patch-release --repo "$CNB_REPO_SLUG" --release-id "$RELEASE_ID" --name "$NEW_TAG" --make-latest true --body "$NOTES"
             else
-              cnb releases post-release --repo "$CNB_REPO_SLUG" --tag-name "$NEW_TAG" --name "$NEW_TAG" --target-commitish "$BUMP_COMMIT" --make-latest true --body "$NOTES"
+              cnb releases post-release --repo "$CNB_REPO_SLUG" --tag-name "$NEW_TAG" --name "$NEW_TAG" --target-commitish "$CNB_COMMIT" --make-latest true --body "$NOTES"
             fi
 
         - name: upload fpplugin to release
           image: cnbcool/attachments:latest
           settings:
-            tag: $NEW_TAG
+            tag: $CNB_BRANCH
             attachments:
               - "dist/*.fpplugin"
 
         - name: output update link
           script: |
+            NEW_TAG="$CNB_BRANCH"
             PKG=$(basename "$(ls dist/*.fpplugin | head -n 1)")
             HASH=$(grep -oE 'sha256:[0-9a-f]{64}' pack.txt | tail -n 1 || true)
             [ -n "$HASH" ] || { echo "missing sha256 from pack"; exit 1; }
@@ -118,6 +89,8 @@ main:
           exports:
             update_link: UPDATE_LINK
 
+main:
+  push:
     - imports: https://cnb.cool/1255027942/key/-/blob/main/github.yml
       stages:
         # 同步到 GitHub 仓库
