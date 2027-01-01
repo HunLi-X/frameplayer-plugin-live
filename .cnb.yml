@@ -46,10 +46,16 @@ main:
                 fs.writeFileSync(f, out);
               ' "$f" "$VER"
             done
-            git add plugin.json package.json
-            git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
-              { echo "version bump commit failed"; exit 1; }
-            echo "##[set-output commit=$(git rev-parse HEAD)]"
+            BUMP_COMMIT="$CNB_COMMIT"
+            if ! git diff --quiet -- plugin.json package.json; then
+              git add plugin.json package.json
+              git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
+                { echo "version bump commit failed"; exit 1; }
+              BUMP_COMMIT=$(git rev-parse HEAD)
+            else
+              echo "Version already $VER, skip bump commit"
+            fi
+            echo "##[set-output commit=$BUMP_COMMIT]"
           exports:
             tag: NEW_TAG
             version: NEW_VERSION
