@@ -39,15 +39,23 @@ main:
                 const fs = require("fs");
                 const f = process.argv[1], ver = process.argv[2];
                 const s = fs.readFileSync(f, "utf8");
-                const out = s.replace(/("version":\s*")[^"]+(")/, `$1${ver}$2`);
-                if (out === s) { console.error(`version not found in ${f}`); process.exit(1); }
+                const out = s.replace(/("version":\s*")[^"]+(")/, (m, pre, post) => pre + ver + post);
+                if (out === s && !s.includes(`"version": "${ver}"`)) {
+                  console.error(`version not found in ${f}`); process.exit(1);
+                }
                 fs.writeFileSync(f, out);
               ' "$f" "$VER"
             done
-            git add plugin.json package.json
-            git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
-              { echo "version bump commit failed"; exit 1; }
-            echo "##[set-output commit=$(git rev-parse HEAD)]"
+            BUMP_COMMIT="$CNB_COMMIT"
+            if ! git diff --quiet -- plugin.json package.json; then
+              git add plugin.json package.json
+              git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
+                { echo "version bump commit failed"; exit 1; }
+              BUMP_COMMIT=$(git rev-parse HEAD)
+            else
+              echo "Version already $VER, skip bump commit"
+            fi
+            echo "##[set-output commit=$BUMP_COMMIT]"
           exports:
             tag: NEW_TAG
             version: NEW_VERSION
