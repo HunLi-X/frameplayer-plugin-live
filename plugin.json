@@ -1,7 +1,7 @@
 {
   "id": "cn.live.demo",
   "name": "虎牙 · B站直播",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "浏览并观看虎牙、B站的公开直播，可按房间记忆清晰度。仅支持本来就免费、无需登录即可观看的直播间；B站原画/4K 使用观众自己填写的 Cookie。",
   "api": 1,
   "author": "HunLi-X",
