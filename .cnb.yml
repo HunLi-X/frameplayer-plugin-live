@@ -15,16 +15,16 @@ v*.*.*:
             VER=${NEW_TAG#v}
             echo "Tag: $NEW_TAG, version: $VER"
             for f in plugin.json package.json; do
-              node -e '
+              PLUGIN_VERSION="$VER" node -e '
                 const fs = require("fs");
-                const f = process.argv[1], ver = process.argv[2];
+                const f = process.argv[1], ver = process.env.PLUGIN_VERSION;
                 const s = fs.readFileSync(f, "utf8");
                 const out = s.replace(/("version":\s*")[^"]+(")/, (m, pre, post) => pre + ver + post);
                 if (out === s && !s.includes(`"version": "${ver}"`)) {
                   console.error(`version not found in ${f}`); process.exit(1);
                 }
                 fs.writeFileSync(f, out);
-              ' "$f" "$VER"
+              ' "$f"
             done
             if ! git diff --quiet -- plugin.json package.json; then
               git add plugin.json package.json
