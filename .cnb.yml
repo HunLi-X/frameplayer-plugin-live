@@ -1,0 +1,58 @@
+# 每次 push 自动递增 patch 版本号打 tag（v0.0.1 起），构建 .fpplugin 并发布到 Release
+main:
+  push:
+    - name: build-and-release
+      docker:
+        image: oven/bun:1
+      stages:
+        - name: calc tag
+          script: |
+            API="${CNB_API_ENDPOINT:-https://api.cnb.cool}"
+            REPO="$CNB_REPO_SLUG"
+            TAGS_JSON=$(curl -fsS -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/vnd.cnb.api+json" "$API/$REPO/-/git/tags?page=1&page_size=100")
+            LAST=$(printf '%s' "$TAGS_JSON" | node -e '
+              let s = "";
+              process.stdin.on("data", c => s += c);
+              process.stdin.on("end", () => {
+                const tags = JSON.parse(s || "[]").map(t => t.name).filter(n => /^v\d+\.\d+\.\d+$/.test(n));
+                tags.sort((a, b) => {
+                  const x = a.slice(1).split(".").map(Number);
+                  const y = b.slice(1).split(".").map(Number);
+                  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+                  return 0;
+                });
+                process.stdout.write(tags[tags.length - 1] || "v0.0.0");
+              });
+            ')
+            MAJOR=$(printf '%s' "${LAST#v}" | cut -d. -f1)
+            MINOR=$(printf '%s' "${LAST#v}" | cut -d. -f2)
+            PATCH=$(printf '%s' "${LAST#v}" | cut -d. -f3)
+            NEW_TAG="v${MAJOR}.${MINOR}.$((${PATCH} + 1))"
+            echo "##[set-output tag=$NEW_TAG]"
+            echo "Next tag: $NEW_TAG"
+          exports:
+            tag: NEW_TAG
+
+        - name: install dependencies
+          script: bun install --frozen-lockfile
+
+        - name: build fpplugin
+          script: bun run pack
+
+        - name: create tag and release
+          if: |
+            [ -n "$NEW_TAG" ]
+          script: |
+            API="${CNB_API_ENDPOINT:-https://api.cnb.cool}"
+            REPO="$CNB_REPO_SLUG"
+            curl -fsS -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/vnd.cnb.api+json" -H "Content-Type: application/json" \
+              -d "{\"tag_name\":\"$NEW_TAG\",\"name\":\"$NEW_TAG\",\"target_commitish\":\"$CNB_COMMIT\",\"make_latest\":\"true\"}" \
+              "$API/$REPO/-/releases"
+
+        - name: upload fpplugin to release
+          image: cnbcool/attachments:latest
+          settings:
+            tag: $NEW_TAG
+            attachments:
+              - "dist/*.fpplugin"
+              - "dist/*.sha256"
