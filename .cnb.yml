@@ -6,9 +6,9 @@ main:
         image: oven/bun:1.5-slim
       stages:
         - name: bump version
+          image: cnbcool/cnb-cli:latest
           script: |
-            TAGS_JSON=$(curl -fsS -H "Accept: application/json" -H "Authorization: Bearer $CNB_TOKEN" \
-              "$CNB_API_ENDPOINT/$CNB_REPO_SLUG/-/git/tags?page_size=100")
+            TAGS_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page-size 100 -v)
             NEW_TAG=$(printf '%s' "$TAGS_JSON" | node -e '
               let s = "";
               process.stdin.on("data", c => s += c);
