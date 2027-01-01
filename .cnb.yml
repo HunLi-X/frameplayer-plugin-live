@@ -1,33 +1,35 @@
-# 每次 push 自动递增 patch 版本号打 tag（v0.0.1 起），构建 .fpplugin 并发布到 Release
+# 每次 push main 自动递增 patch 版本号打 tag（v0.0.1 起），构建 .fpplugin，
+# 发布到 Release，并输出可直接用于 Frame Player 2 更新的 ?url=&hash= 链接。
 main:
   push:
-    - name: build-and-release
-      docker:
-        image: oven/bun:1
+    - docker:
+        image: oven/bun:1.5-slim
       stages:
         - name: calc tag
+          image: cnbcool/cnb-cli:latest
           script: |
-            API="${CNB_API_ENDPOINT:-https://api.cnb.cool}"
-            REPO="$CNB_REPO_SLUG"
-            TAGS_JSON=$(curl -fsS -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/vnd.cnb.api+json" "$API/$REPO/-/git/tags?page=1&page_size=100")
-            LAST=$(printf '%s' "$TAGS_JSON" | node -e '
+            TAGS_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page-size 100)
+            NEW_TAG=$(printf '%s' "$TAGS_JSON" | node -e '
               let s = "";
               process.stdin.on("data", c => s += c);
               process.stdin.on("end", () => {
-                const tags = JSON.parse(s || "[]").map(t => t.name).filter(n => /^v\d+\.\d+\.\d+$/.test(n));
+                let raw = [];
+                try { raw = JSON.parse(s); } catch {}
+                if (!Array.isArray(raw) && raw && Array.isArray(raw.data)) raw = raw.data;
+                const tags = (Array.isArray(raw) ? raw : [])
+                  .map(t => typeof t === "string" ? t : t.name)
+                  .filter(n => typeof n === "string" && /^v\d+\.\d+\.\d+$/.test(n));
                 tags.sort((a, b) => {
                   const x = a.slice(1).split(".").map(Number);
                   const y = b.slice(1).split(".").map(Number);
                   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
                   return 0;
                 });
-                process.stdout.write(tags[tags.length - 1] || "v0.0.0");
+                const last = tags[tags.length - 1] || "v0.0.0";
+                const [maj, min, pat] = last.slice(1).split(".").map(Number);
+                process.stdout.write(`v${maj}.${min}.${pat + 1}`);
               });
             ')
-            MAJOR=$(printf '%s' "${LAST#v}" | cut -d. -f1)
-            MINOR=$(printf '%s' "${LAST#v}" | cut -d. -f2)
-            PATCH=$(printf '%s' "${LAST#v}" | cut -d. -f3)
-            NEW_TAG="v${MAJOR}.${MINOR}.$((${PATCH} + 1))"
             echo "##[set-output tag=$NEW_TAG]"
             echo "Next tag: $NEW_TAG"
           exports:
@@ -36,18 +38,19 @@ main:
         - name: install dependencies
           script: bun install --frozen-lockfile
 
+        - name: check
+          script: bun run check
+
         - name: build fpplugin
-          script: bun run pack
+          script: |
+            bun run pack | tee pack.txt
+            ls -l dist/*.fpplugin
 
         - name: create tag and release
-          if: |
-            [ -n "$NEW_TAG" ]
+          image: cnbcool/cnb-cli:latest
           script: |
-            API="${CNB_API_ENDPOINT:-https://api.cnb.cool}"
-            REPO="$CNB_REPO_SLUG"
-            curl -fsS -X POST -H "Authorization: Bearer $CNB_TOKEN" -H "Accept: application/vnd.cnb.api+json" -H "Content-Type: application/json" \
-              -d "{\"tag_name\":\"$NEW_TAG\",\"name\":\"$NEW_TAG\",\"target_commitish\":\"$CNB_COMMIT\",\"make_latest\":\"true\"}" \
-              "$API/$REPO/-/releases"
+            NOTES=$(tail -n 1 pack.txt 2>/dev/null || true)
+            cnb releases post-release --repo "$CNB_REPO_SLUG" --tag-name "$NEW_TAG" --name "$NEW_TAG" --target-commitish "$CNB_COMMIT" --make-latest true --body "${NOTES:-Release $NEW_TAG}"
 
         - name: upload fpplugin to release
           image: cnbcool/attachments:latest
@@ -55,4 +58,15 @@ main:
             tag: $NEW_TAG
             attachments:
               - "dist/*.fpplugin"
-              - "dist/*.sha256"
+
+        - name: output update link
+          script: |
+            PKG=$(basename "$(ls dist/*.fpplugin | head -n 1)")
+            HASH=$(grep -oE 'sha256:[0-9a-f]{64}' pack.txt | tail -n 1 || true)
+            [ -n "$HASH" ] || { echo "missing sha256 from pack"; exit 1; }
+            URL="$CNB_WEB_ENDPOINT/$CNB_REPO_SLUG/-/releases/download/$NEW_TAG/$PKG"
+            LINK="frameplayer2://plugin/install?url=$(bun -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$URL")&hash=$HASH"
+            echo "##[set-output update_link=base64,$(printf '%s' "$LINK" | base64 -w 0)]"
+            echo "Update link: $LINK"
+          exports:
+            update_link: UPDATE_LINK

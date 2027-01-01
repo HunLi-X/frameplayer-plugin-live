@@ -40,6 +40,20 @@ bun scripts/probe.ts        # 直连真实接口验证（虎牙签名 + B站取�
 bun run dev                 # 构建到 dist/dev，热更新
 ```
 
+## 安装与通过 Release 更新
+
+每次推送到 `main`，`.cnb.yml` 会自动递增版本号打 tag（`v0.0.1` 起）、构建 `.fpplugin` 并发布到
+[Releases](https://cnb.cool/220LOVE284/FramePlayer2_plugin/live/-/releases)，每个 Release 只附带一个 `.fpplugin`。
+
+Frame Player 2 更新插件需要指向某个 `.fpplugin` 的 HTTPS 地址及其 `sha256` 哈希。在最新 Release 的构建日志里
+（`output update link` 阶段）会打印形如下面的更新链接，复制到浏览器打开即可在播放器中更新：
+
+```
+frameplayer2://plugin/install?url=<发布附件地址>&hash=sha256:<64位十六进制>
+```
+
+也可以手动下载最新 Release 的 `.fpplugin`，双击或拖入播放器安装；播放器会拒绝版本号更低的安装包。
+
 在 Frame Player 2 里：设置 → 插件 → 打开 **Developer mode**，播放器会自动加载 `dist/dev` 的构建
 （以 `<id>.dev`、名称带 "(Dev)" 与正式版并存）。
 
