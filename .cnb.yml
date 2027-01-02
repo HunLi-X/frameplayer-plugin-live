@@ -73,9 +73,9 @@ v*.*.*:
             commit: COMMIT
 
         - name: sync version from tag
-          image: cnbcool/cnb-cli:latest
+          image: oven/bun:1.5-slim
           script: |
-            apk add --no-cache git
+            apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
             COMMIT="$CNB_COMMIT"
             for f in plugin.json package.json; do
               sed -i -E "s/(\"version\": *\")[^\"]+(\")/\1${VER}\2/" "$f"
