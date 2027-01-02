@@ -10,8 +10,9 @@ main:
           script: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates
 
         - name: bump version
-          image: cnbcool/cnb-cli:latest
           script: |
+            npm i -g @cnbcool/cnb-cli >/dev/null 2>&1 || bun add -g @cnbcool/cnb-cli >/dev/null 2>&1
+            command -v cnb || { echo "cnb cli install failed"; exit 1; }
             TAGS_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page-size 100 -v)
             NEW_TAG=$(printf '%s' "$TAGS_JSON" | grep -oE '"name": *"v[0-9]+\.[0-9]+\.[0-9]+"' | sed -E 's/.*"v([^"]+)".*/v\1/' | sort -V | tail -n 1)
             NEW_TAG=${NEW_TAG:-v0.0.0}
