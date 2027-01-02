@@ -21,7 +21,7 @@ main:
             REST=${VER#*.}
             MIN=${REST%%.*}
             PAT=${REST#*.}
-            NEW_TAG="v${MAJ}.${MIN}.$((10#$PAT + 1))"
+            NEW_TAG="v${MAJ}.${MIN}.$((PAT + 1))"
             VER=${NEW_TAG#v}
             echo "##[set-output tag=$NEW_TAG]"
             echo "##[set-output version=$VER]"
