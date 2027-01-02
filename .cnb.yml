@@ -1,23 +1,46 @@
-# 版本唯一来源是 Tag 名（vX.Y.Z）：push main /「自动生成 Tag」只打 Tag，
-# tag_push 是唯一发布入口：同步版本到 plugin.json / package.json、
-# 构建 .fpplugin、发布 Release 并输出更新链接。
+# 版本控制约定：
+# 1. Tag 名 vX.Y.Z 是版本唯一来源；push main /「自动生成 Tag」只按当前 major.minor 最大 patch +1 创建新 Tag（仅打 Tag，不改文件）。
+# 2. tag_push 是唯一发布入口：同步版本到 plugin.json / package.json 并回写该 Tag，
+#    校验 Tag 指向的提交同时包含两个文件的同步版本，再构建 .fpplugin、发布同名 Release 并输出更新链接。
+# 3. 最终状态：所有 Tag、main 分支与 plugin.json / package.json / .fpplugin 文件名的版本号完全一致。
 .auto-tag-stages: &auto-tag-stages
   stages:
     - name: 自动打版本 Tag
       image: cnbcool/cnb-cli:latest
       script: |
-        TAGS_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page-size 100 -v)
-        LATEST=$(printf '%s' "$TAGS_JSON" | grep -oE '"name": *"v[0-9]+\.[0-9]+\.[0-9]+"' \
-          | sed -E 's/.*"v([^"]+)".*/\1/' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+        # 分页取全量 tag，避免超过 100 个后漏掉新 tag
+        TAGS_JSON=""
+        PAGE=1
+        while :; do
+          PAGE_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page "$PAGE" --page-size 100) || \
+            { echo "list tags failed"; exit 1; }
+          TAGS_JSON="$TAGS_JSON$(printf '\n')$PAGE_JSON"
+          TOTAL_PAGES=$(printf '%s' "$PAGE_JSON" | grep -oE '^totalPages: *[0-9]+' | head -n 1 | grep -oE '[0-9]+' || echo 1)
+          [ "$PAGE" -ge "$TOTAL_PAGES" ] && break
+          PAGE=$((PAGE + 1))
+        done
+        VERSIONS=$(printf '%s' "$TAGS_JSON" | grep -oE '"name": *"v[0-9]+\.[0-9]+\.[0-9]+"' \
+          | sed -E 's/.*"v([^"]+)".*/\1/' | sort -t. -k1,1n -k2,2n -k3,3n)
+        LATEST=$(printf '%s\n' "$VERSIONS" | tail -n 1)
         LATEST=${LATEST:-0.0.0}
+        # 取所有已发布版本中的最大 patch，补回中间缺失的 tag（如 tag_push 失败的 v0.1.6~v0.1.15）
         MAJ=${LATEST%%.*}
         REST=${LATEST#*.}
         MIN=${REST%%.*}
-        PAT=${REST#*.}
-        NEW_TAG="v${MAJ}.${MIN}.$((PAT + 1))"
+        MAX_PATCH=$(printf '%s\n' "$VERSIONS" | awk -F. -v maj="$MAJ" -v min="$MIN" \
+          '$1 == maj && $2 == min && $3 + 0 > p { p = $3 + 0 } END { print p + 0 }')
+        NEW_TAG="v${MAJ}.${MIN}.$((MAX_PATCH + 1))"
         if cnb git get-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" >/dev/null 2>&1; then
           echo "Tag $NEW_TAG already exists, skip"
           exit 0
+        fi
+        # 校验基线提交两个文件版本一致
+        BASE_VER=$(git show "$CNB_COMMIT:plugin.json" | grep -oE '"version": *"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+        PKG_VER=$(git show "$CNB_COMMIT:package.json" | grep -oE '"version": *"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+        # 允许基线版本落后于已发 tag（补发缺失 tag），但基线自身两个文件版本必须一致
+        if [ "$BASE_VER" != "$PKG_VER" ]; then
+          echo "Version mismatch at $CNB_COMMIT: plugin.json=$BASE_VER, package.json=$PKG_VER"
+          exit 1
         fi
         cnb git create-tag --repo "$CNB_REPO_SLUG" --name "$NEW_TAG" --target "$CNB_COMMIT" || \
           { echo "create tag failed"; exit 1; }
@@ -77,17 +100,54 @@ v*.*.*:
           script: |
             apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
             COMMIT="$CNB_COMMIT"
-            for f in plugin.json package.json; do
-              sed -i -E "s/(\"version\": *\")[^\"]+(\")/\1${VER}\2/" "$f"
-            done
             git config --global --add safe.directory "$CNB_BUILD_WORKSPACE"
             git config --global user.name "$CNB_BUILD_USER"
             git config --global user.email "$CNB_BUILD_USER_EMAIL"
             git config --global commit.gpgsign false
-            git remote set-url origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git" || git remote add origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git"
+            for f in plugin.json package.json; do
+              sed -i -E "s/(\"version\": *\")[^\"]+(\")/\1${VER}\2/" "$f"
+            done
+            # 只接受 version 字段变化：保证 Tag 代码与 main 完全一致，仅版本号同步
+            if ! git diff --quiet -- . ':!plugin.json' ':!package.json'; then
+              echo "Tag content differs from target branch; sync cannot fast-forward"
+              exit 1
+            fi
+            if ! bun -e '
+              import { readFileSync } from "node:fs";
+              import { execFileSync } from "node:child_process";
+              for (const f of ["plugin.json", "package.json"]) {
+                const base = JSON.parse(execFileSync("git", ["show", `${process.env.CNB_COMMIT}:${f}`]).toString());
+                const cur = JSON.parse(readFileSync(f, "utf8"));
+                delete base.version; delete cur.version;
+                if (JSON.stringify(base) !== JSON.stringify(cur)) process.exit(1);
+              }
+            '; then
+              echo "Unexpected changes in plugin.json / package.json: only version may differ"
+              exit 1
+            fi
+            # 仅当所有 Tag 的版本均不大于本 Tag 时回写远端（轻量 Tag 可直接移动），避免覆盖更高版本的 Tag
+            TAGS_JSON=""
+            PAGE=1
+            while :; do
+              PAGE_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page "$PAGE" --page-size 100) || \
+                { echo "list tags failed"; exit 1; }
+              TAGS_JSON="$TAGS_JSON$(printf '\n')$PAGE_JSON"
+              TOTAL_PAGES=$(printf '%s' "$PAGE_JSON" | grep -oE '^totalPages: *[0-9]+' | head -n 1 | grep -oE '[0-9]+' || echo 1)
+              [ "$PAGE" -ge "$TOTAL_PAGES" ] && break
+              PAGE=$((PAGE + 1))
+            done
+            VERSIONS=$(printf '%s' "$TAGS_JSON" | grep -oE '"name": *"v[0-9]+\.[0-9]+\.[0-9]+"' \
+              | sed -E 's/.*"v([^"]+)".*/\1/' | sort -t. -k1,1n -k2,2n -k3,3n)
+            HIGHER=$(printf '%s\n' "$VERSIONS" | awk -F. -v v="$VER" '$1*1000000+$2*1000+$3 > v1*1000000+v2*1000+v3 {print}' \
+              | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+            if [ -n "$HIGHER" ]; then
+              echo "Refuse to sync lower tag v$VER while v$HIGHER exists"
+              exit 1
+            fi
             if ! git diff --quiet -- plugin.json package.json; then
               git add plugin.json package.json
               git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || { echo "version sync commit failed"; exit 1; }
+              git remote set-url origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git" || git remote add origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git"
               git push origin "HEAD:$NEW_TAG" || { echo "version sync push failed"; exit 1; }
               COMMIT=$(git rev-parse HEAD)
               echo "Committed version $VER at $COMMIT"
@@ -107,6 +167,11 @@ v*.*.*:
         - name: build fpplugin
           script: |
             bun run pack | tee pack.txt
+            PKG=$(basename "$(ls dist/*.fpplugin | head -n 1)")
+            if [ "$PKG" != "cn.live.demo-${VER}.fpplugin" ]; then
+              echo "Package version mismatch: $PKG vs cn.live.demo-${VER}.fpplugin"
+              exit 1
+            fi
             ls -l dist/*.fpplugin
 
         - name: create or update release

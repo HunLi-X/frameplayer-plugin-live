@@ -42,10 +42,17 @@ bun run dev                 # 构建到 dist/dev，热更新
 
 ## 安装与通过 Release 更新
 
-每次推送到 `main`，`.cnb.yml` 会从现有最大 tag 递增 `0.0.1`（如 `v0.1.5` → `v0.1.6`），
-把版本号同步写入 `plugin.json` 与 `package.json`，再打同名 tag（`vX.Y.Z`）、构建 `.fpplugin` 并发布到
-[Releases](https://cnb.cool/220LOVE284/FramePlayer2_plugin/live/-/releases)，每个 Release 只附带一个 `.fpplugin`。
-tag 与插件版本号始终一一对应，无需手动改版本号；手动打 `vX.Y.Z` tag 也会走同一套构建与发布流程。
+版本唯一来源是 Tag 名 `vX.Y.Z`；`plugin.json`、`package.json` 与 `.fpplugin` 文件名中的版本号都与它同步，
+无需手动改版本号。发布流程：
+
+1. 每次推送到 `main`（或点击「自动生成 Tag」），`.cnb.yml` 按当前 `major.minor` 的最大 patch +1 创建同名 Tag
+   （如已有 `v0.1.15` → `v0.1.16`；仅打 Tag，不改文件）。
+2. `tag_push` 是唯一发布入口：先校验 Tag 内容仅版本号与 `main` 不同，再把版本号回写
+   `plugin.json` / `package.json` 并同步提交到该 Tag；随后校验产物名 `cn.live.demo-<version>.fpplugin`，
+   构建并发布到 [Releases](https://cnb.cool/220LOVE284/FramePlayer2_plugin/live/-/releases)，
+   每个 Release 只附带一个 `.fpplugin`。手动打 `vX.Y.Z` tag 走同一套流程。
+3. 最终所有 Tag、main 分支与配置文件/构建产物的版本号保持一致；若 Tag 版本低于已存在版本会中止同步，
+   避免覆盖高版本 Tag。
 
 Frame Player 2 更新插件需要指向某个 `.fpplugin` 的 HTTPS 地址及其 `sha256` 哈希。在最新 Release 的构建日志里
 （`output update link` 阶段）会打印形如下面的更新链接，复制到浏览器打开即可在播放器中更新：
