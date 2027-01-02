@@ -36,6 +36,9 @@ function huyaRoomHtml(): string {
       },
     ],
     vMultiStreamInfo: [
+      { sDisplayName: '4K HDR', iBitRate: 20100, iCodecType: 1, iCompatibleFlag: 24576, iHEVCBitRate: 20100 },
+      { sDisplayName: '2K HDR', iBitRate: 14100, iCodecType: 1, iCompatibleFlag: 24576, iHEVCBitRate: 14100 },
+      { sDisplayName: '4K', iBitRate: 20000, iCodecType: 1, iCompatibleFlag: 0, iHEVCBitRate: 20000 },
       { sDisplayName: '蓝光', iBitRate: 0 },
       { sDisplayName: '蓝光30M', iBitRate: 0 },
       { sDisplayName: '超清', iBitRate: 2000 },
@@ -223,6 +226,47 @@ test('真30M：iBitRate=0 的蓝光30M 档修正为 ratio=30000 并强制 H.264 
     expect(run.errors).toEqual([]);
   } finally {
     await run.stop();
+  }
+});
+
+test('HDR 档位：4K HDR / 2K HDR 自动携带 codec=265（普通 4K 不强加 codec）', async () => {
+  const run4kHdr = await startPlugin({ fetch: service, storage: { 'q.huya.485503': '20100' } });
+  try {
+    const film = await run4kHdr.open({ key: ROOM, source: 'huya' });
+    expect(film).toBeTruthy();
+    if ('url' in (film as object)) {
+      expect((film as any).url).toContain('ratio=20100');
+      expect((film as any).url).toContain('codec=265');
+    }
+    expect(run4kHdr.errors).toEqual([]);
+  } finally {
+    await run4kHdr.stop();
+  }
+
+  const run2kHdr = await startPlugin({ fetch: service, storage: { 'q.huya.485503': '14100' } });
+  try {
+    const film = await run2kHdr.open({ key: ROOM, source: 'huya' });
+    expect(film).toBeTruthy();
+    if ('url' in (film as object)) {
+      expect((film as any).url).toContain('ratio=14100');
+      expect((film as any).url).toContain('codec=265');
+    }
+    expect(run2kHdr.errors).toEqual([]);
+  } finally {
+    await run2kHdr.stop();
+  }
+
+  const run4kSdr = await startPlugin({ fetch: service, storage: { 'q.huya.485503': '20000' } });
+  try {
+    const film = await run4kSdr.open({ key: ROOM, source: 'huya' });
+    expect(film).toBeTruthy();
+    if ('url' in (film as object)) {
+      expect((film as any).url).toContain('ratio=20000');
+      expect((film as any).url).not.toContain('codec=');
+    }
+    expect(run4kSdr.errors).toEqual([]);
+  } finally {
+    await run4kSdr.stop();
   }
 });
 

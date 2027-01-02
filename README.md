@@ -128,8 +128,11 @@ bun run pack    # dist/cn.live.demo-0.1.5.fpplugin + sha256
   追加 `codec=264` 强制 H.264 HTTP-FLV 直连。
 - 依据（该脚本与虎牙原生 SDK 一致的行为）：**ratio、codec、sdkPcdn 不参与 wsSecret 签名**，
   换档不需要重新计算签名 —— 这也是本插件"一次签名、任选档位"做法的依据。
-- 档位实际码率以房间的 `vMultiStreamInfo` 为准（实测某赛事房：2K=14000、2K HDR=14100、
-  HDR(10M)=4200、蓝光4M=4000），不要硬编码码率表。
+- 档位实际码率以房间的 `vMultiStreamInfo` 为准（实测赛事房 660002：4K HDR=20100、4K=20000、
+  2K HDR=14100、2K=14000、HDR(10M)=4200、蓝光4M=4000），不要硬编码码率表。
+- **HDR 档位（4K HDR / 2K HDR / HDR(10M)）只提供 H.265（HEVC）流**：服务端在 `vMultiStreamInfo` 中标记
+  `iCompatibleFlag > 0`（如 `24576`），取流 URL 必须追加 `codec=265`，否则 AL 线路返回 404、HS/TX 线路超时无响应。
+  Frame Player 2 内置的 FFmpeg 9.1 原生支持 `FLV_CODECID_X_HEVC`（Codec ID 12），带上 `codec=265` 即可直接硬解播放 10-bit HDR。
 - 用 `bun scripts/tier-scan.ts [房间号...]` 扫描房间的真实档位表并测试高档位可播性。
 
 ### 播放中断自动重连（可选权限 playback）

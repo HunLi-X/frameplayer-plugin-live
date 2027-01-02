@@ -17,6 +17,9 @@ import { BROWSER_UA, sortQualities, type Quality, type RoomDetail, type StreamUr
 // 真实取流要用 ratio=30000 的 H.264 转码流 —— 参考 snowlove12/huya-quality
 // （GPL-3.0）与原生 SDK 的行为：ratio / codec 不参与 wsSecret 签名。
 const TRUE30 = /(?:^|[^\d])30\s*M(?:\b|$)/i;
+// HDR / HEVC 专属档位（如 4K HDR=20100、2K HDR=14100、HDR(10M)=4200，页面常带 iCompatibleFlag=24576）
+// 服务端只提供 H.265 流，不带 codec=265 时 AL 返回 404、HS/TX 超时无响应。
+const NEED_HEVC = /hdr|hevc|265|杜比|臻彩/i;
 
 function mediaHeaders(cookie?: string): Record<string, string> {
   return { 'user-agent': BROWSER_UA, referer: 'https://www.huya.com/', ...(cookie ? { cookie } : {}) };
@@ -36,6 +39,8 @@ interface HuyaStreamInfo {
 interface HuyaPage {
   detail: RoomDetail;
   streams: HuyaStreamInfo[];
+  /** 每个清晰度档位对应的强制编码参数（如 HDR 档必须 codec=265，真30M 档 codec=264） */
+  codecs: Record<string, '264' | '265'>;
 }
 
 /** 从 hyPlayerConfig 里解出 stream 数据：兼容旧版 "stream":"base64" 与新版 stream: {...} */
@@ -79,18 +84,26 @@ async function fetchRoomPage(room: string, cookie?: string): Promise<HuyaPage> {
   const live = streams.length > 0;
 
   const ladders: Quality[] = [];
+  const codecs: Record<string, '264' | '265'> = {};
   if (live) {
-    // 清晰度档位：[{ iBitRate, sDisplayName }]，iBitRate 0 = 原画/蓝光
+    // 清晰度档位：[{ iBitRate, sDisplayName, iCompatibleFlag, iHEVCBitRate }]，iBitRate 0 = 原画/蓝光
     const vm: any[] = stream?.vMultiStreamInfo ?? node?.vMultiStreamInfo ?? [];
     const seen = new Set<string>();
     for (const item of vm) {
       const name = String(item?.sDisplayName ?? '');
       let bit = Number(item?.iBitRate ?? 0) || 0;
+      const hevcBit = Number(item?.iHEVCBitRate ?? 0) || 0;
       // 蓝光30M 被网页标成 0 时，按档位名修正为真实码率，否则会和原画合并
       if (bit === 0 && TRUE30.test(name)) bit = 30000;
+      else if (bit === 0 && hevcBit > 0) bit = hevcBit;
       const id = String(bit);
       if (seen.has(id)) continue;
       seen.add(id);
+      if (bit === 30000) {
+        codecs[id] = '264';
+      } else if (Number(item?.iCompatibleFlag ?? 0) > 0 || NEED_HEVC.test(name)) {
+        codecs[id] = '265';
+      }
       ladders.push({ id, label: bit === 0 ? '原画' : name || `${bit} kbps` });
     }
     if (!ladders.length) ladders.push({ id: '0', label: '原画' });
@@ -107,7 +120,7 @@ async function fetchRoomPage(room: string, cookie?: string): Promise<HuyaPage> {
     live,
     qualities: sortQualities('huya', ladders),
   };
-  return { detail, streams };
+  return { detail, streams, codecs };
 }
 
 function pickCdn(streams: HuyaStreamInfo[], prefer?: string, format: 'flv' | 'hls' = 'flv'): HuyaStreamInfo | undefined {
@@ -140,7 +153,13 @@ function pickCdn(streams: HuyaStreamInfo[], prefer?: string, format: 'flv' | 'hl
  *    否则虎牙 CDN 虽返回 HTTP 200，但仅吐出约 7 秒的 GOP 缓存后立刻 EOF 断流（非实时）。
  * 3. 页面原始 wsTime 有效期仅约 5 分钟，这里续期到至少当前时间 + 6 小时，避免长看断流。
  */
-export function signStreamUrl(base: string, streamName: string, antiCode: string, ratio: number | null): string {
+export function signStreamUrl(
+  base: string,
+  streamName: string,
+  antiCode: string,
+  ratio: number | null,
+  codec?: '264' | '265',
+): string {
   const params = new URLSearchParams(antiCode);
   const fm = params.get('fm') ?? '';
   const origWsTime = params.get('wsTime') ?? '';
@@ -185,12 +204,13 @@ export function signStreamUrl(base: string, streamName: string, antiCode: string
     fm,
     u: String(uid),
   });
-  // FLV：ratio 换清晰度；真30M（30000）强制 H.264 直连（原生 SDK 同款行为）。
+  // FLV：ratio 换清晰度；真30M（30000）强制 H.264，HDR 档（如 4K HDR/2K HDR）必须带 codec=265。
   // 实测 ratio/codec 不参与 FLV 的 wsSecret 签名；但 HLS 带非 0 ratio 会 403，
   // 所以 format='hls' 时不带 ratio（传 null）。
   if (ratio !== null) {
     q.set('ratio', String(ratio));
-    if (ratio === 30000) q.set('codec', '264');
+    const effectiveCodec = codec ?? (ratio === 30000 ? '264' : undefined);
+    if (effectiveCodec) q.set('codec', effectiveCodec);
   }
   return `${base}?${q.toString()}`;
 }
@@ -219,7 +239,7 @@ export async function huyaPlay(
   cookie?: string,
   format: 'flv' | 'hls' = 'flv',
 ): Promise<PlayResult> {
-  const { detail, streams } = await fetchRoomPage(room, cookie);
+  const { detail, streams, codecs } = await fetchRoomPage(room, cookie);
   if (!detail.live) throw new Error('房间未开播');
 
   const cdn = pickCdn(streams, prefer, format);
@@ -244,9 +264,11 @@ export async function huyaPlay(
     const suffix = cdn.sFlvUrlSuffix || 'flv';
     const fileName = `${cdn.sStreamName}.${suffix}`;
     const base = cdn.sFlvUrl.replace(/^http:/, 'https:');
+    const ratio = Number(qualityId) || 0;
+    const codec = codecs[qualityId] ?? (ratio === 30000 ? '264' : undefined);
     return {
       stream: {
-        url: signStreamUrl(`${base}/${fileName}`, cdn.sStreamName, cdn.sFlvAntiCode ?? '', Number(qualityId) || 0),
+        url: signStreamUrl(`${base}/${fileName}`, cdn.sStreamName, cdn.sFlvAntiCode ?? '', ratio, codec),
         headers: mediaHeaders(cookie),
         quality: qualityId,
       },
