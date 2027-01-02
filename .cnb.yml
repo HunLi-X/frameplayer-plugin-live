@@ -29,18 +29,20 @@
         MIN=${REST%%.*}
         MAX_PATCH=$(printf '%s\n' "$VERSIONS" | awk -F. -v maj="$MAJ" -v min="$MIN" \
           '$1 == maj && $2 == min && $3 + 0 > p { p = $3 + 0 } END { print p + 0 }')
-        NEW_TAG="v${MAJ}.${MIN}.$((MAX_PATCH + 1))"
+        # 文件内容版本优先：避免 Tags 被清理后从旧 tag 重新递增、覆盖已发布版本
+        FILE_VER=$(git show "$CNB_COMMIT:plugin.json" | grep -oE '"version": *"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+        PKG_VER=$(git show "$CNB_COMMIT:package.json" | grep -oE '"version": *"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+        # 基线自身两个文件版本必须一致
+        if [ "$FILE_VER" != "$PKG_VER" ]; then
+          echo "Version mismatch at $CNB_COMMIT: plugin.json=$FILE_VER, package.json=$PKG_VER"
+          exit 1
+        fi
+        BASE_PATCH=$(printf '%s\n' "$FILE_VER" | awk -F. -v maj="$MAJ" -v min="$MIN" '$1 == maj && $2 == min { print $3 + 0; exit }')
+        NEXT_PATCH=$(( (MAX_PATCH > BASE_PATCH ? MAX_PATCH : BASE_PATCH) + 1 ))
+        NEW_TAG="v${MAJ}.${MIN}.${NEXT_PATCH}"
         if cnb git get-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" >/dev/null 2>&1; then
           echo "Tag $NEW_TAG already exists, skip"
           exit 0
-        fi
-        # 校验基线提交两个文件版本一致
-        BASE_VER=$(git show "$CNB_COMMIT:plugin.json" | grep -oE '"version": *"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-        PKG_VER=$(git show "$CNB_COMMIT:package.json" | grep -oE '"version": *"[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
-        # 允许基线版本落后于已发 tag（补发缺失 tag），但基线自身两个文件版本必须一致
-        if [ "$BASE_VER" != "$PKG_VER" ]; then
-          echo "Version mismatch at $CNB_COMMIT: plugin.json=$BASE_VER, package.json=$PKG_VER"
-          exit 1
         fi
         cnb git create-tag --repo "$CNB_REPO_SLUG" --name "$NEW_TAG" --target "$CNB_COMMIT" || \
           { echo "create tag failed"; exit 1; }

@@ -45,7 +45,8 @@ bun run dev                 # 构建到 dist/dev，热更新
 版本唯一来源是 Tag 名 `vX.Y.Z`；`plugin.json`、`package.json` 与 `.fpplugin` 文件名中的版本号都与它同步，
 无需手动改版本号。发布流程：
 
-1. 每次推送到 `main`（或点击「自动生成 Tag」），`.cnb.yml` 按当前 `major.minor` 的最大 patch +1 创建同名 Tag
+1. 每次推送到 `main`（或点击「自动生成 Tag」），`.cnb.yml` 取当前 `major.minor` 下已有 Tag 与
+   `plugin.json` / `package.json` 版本号中的较大 patch +1，创建同名 Tag
    （如已有 `v0.1.15` → `v0.1.16`；仅打 Tag，不改文件）。
 2. `tag_push` 是唯一发布入口：先校验 Tag 内容仅版本号与 `main` 不同，再把版本号回写
    `plugin.json` / `package.json` 并同步提交到该 Tag；随后校验产物名 `cn.live.demo-<version>.fpplugin`，
