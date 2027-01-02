@@ -62,16 +62,7 @@ v*.*.*:
             NOTES=$(tail -n 1 pack.txt 2>/dev/null || true)
             NOTES="${NOTES:-Release $NEW_TAG}"
             EXISTING_RELEASE=$(cnb releases get-release-by-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v 2>/dev/null || true)
-            RELEASE_ID=$(printf "%s" "$EXISTING_RELEASE" | bun -e '
-              let s = "";
-              process.stdin.on("data", c => s += c);
-              process.stdin.on("end", () => {
-                try {
-                  const d = JSON.parse(s);
-                  if (d && d.data && d.data.id) process.stdout.write(String(d.data.id));
-                } catch {}
-              });
-            ')
+            RELEASE_ID=$(printf "%s" "$EXISTING_RELEASE" | grep -oE '"id": *"[0-9]+"' | head -n 1 | grep -oE '[0-9]+' || true)
             if [ -n "$RELEASE_ID" ]; then
               cnb releases patch-release --repo "$CNB_REPO_SLUG" --release-id "$RELEASE_ID" --name "$NEW_TAG" --make-latest true --body "$NOTES"
             else
