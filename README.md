@@ -42,10 +42,10 @@ bun run dev                 # 构建到 dist/dev，热更新
 
 ## 安装与通过 Release 更新
 
-版本以 tag 为唯一来源：在 CNB 仓库创建 `vX.Y.Z` tag 后，`tag_push` 触发 `.cnb.yml`，
-从 `CNB_BRANCH` 读取版本号写入 `plugin.json` 与 `package.json`，构建 `.fpplugin` 并发布到同名
+每次推送到 `main`，`.cnb.yml` 会从现有最大 tag 递增 `0.0.1`（如 `v0.1.5` → `v0.1.6`），
+把版本号同步写入 `plugin.json` 与 `package.json`，再打同名 tag（`vX.Y.Z`）、构建 `.fpplugin` 并发布到
 [Releases](https://cnb.cool/220LOVE284/FramePlayer2_plugin/live/-/releases)，每个 Release 只附带一个 `.fpplugin`。
-以后更新版本只需打新 tag（如 `v0.1.5`），插件版本号自动对齐，无需手动改 `plugin.json`。
+tag 与插件版本号始终一一对应，无需手动改版本号；手动打 `vX.Y.Z` tag 也会走同一套构建与发布流程。
 
 Frame Player 2 更新插件需要指向某个 `.fpplugin` 的 HTTPS 地址及其 `sha256` 哈希。在最新 Release 的构建日志里
 （`output update link` 阶段）会打印形如下面的更新链接，复制到浏览器打开即可在播放器中更新：
@@ -63,7 +63,7 @@ frameplayer2://plugin/install?url=<发布附件地址>&hash=sha256:<64位十六�
 
 ```bash
 bun run build   # dist/plugin
-bun run pack    # dist/cn.live.demo-0.1.5.fpplugin + sha256
+bun run pack    # dist/cn.live.demo-<version>.fpplugin + sha256
 ```
 
 ## 使用

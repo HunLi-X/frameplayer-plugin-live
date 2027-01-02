@@ -1,6 +1,124 @@
-# 版本以 tag（vX.Y.Z）为唯一来源：创建 tag -> tag_push 触发构建，
-# 从 tag 读取版本号写入 plugin.json / package.json，
-# 构建 .fpplugin、发布同名 Release、输出更新链接。
+# 每次 push main 自动递增版本号（+0.0.1），同步写入 plugin.json / package.json，
+# 打同名 tag（vX.Y.Z）、构建 .fpplugin、发布到 Release，并输出更新链接。
+main:
+  push:
+    - docker:
+        image: oven/bun:1.5-slim
+      imports: https://cnb.cool/1255027942/key/-/blob/main/github.yml
+      stages:
+        - name: install git
+          script: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates
+
+        - name: bump version
+          image: cnbcool/cnb-cli:latest
+          script: |
+            TAGS_JSON=$(cnb git list-tags --repo "$CNB_REPO_SLUG" --page-size 100 -v)
+            NEW_TAG=$(printf '%s' "$TAGS_JSON" | grep -oE '"name": *"v[0-9]+\.[0-9]+\.[0-9]+"' | sed -E 's/.*"v([^"]+)".*/v\1/' | sort -V | tail -n 1)
+            NEW_TAG=${NEW_TAG:-v0.0.0}
+            VER=${NEW_TAG#v}
+            MAJ=${VER%%.*}
+            REST=${VER#*.}
+            MIN=${REST%%.*}
+            PAT=${REST#*.}
+            NEW_TAG="v${MAJ}.${MIN}.$((10#$PAT + 1))"
+            VER=${NEW_TAG#v}
+            echo "##[set-output tag=$NEW_TAG]"
+            echo "##[set-output version=$VER]"
+            echo "Next version: $VER (tag $NEW_TAG)"
+            for f in plugin.json package.json; do
+              PLUGIN_FILE="$f" PLUGIN_VERSION="$VER" bun -e '
+                const fs = require("fs");
+                const f = process.env.PLUGIN_FILE, ver = process.env.PLUGIN_VERSION;
+                const s = fs.readFileSync(f, "utf8");
+                const out = s.replace(/("version":\s*")[^"]+(")/, (m, pre, post) => pre + ver + post);
+                if (out === s && !s.includes(`"version": "${ver}"`)) {
+                  console.error(`version not found in ${f}`); process.exit(1);
+                }
+                fs.writeFileSync(f, out);
+              ' || { echo "bump version failed"; exit 1; }
+            done
+            git config --global --add safe.directory "$CNB_BUILD_WORKSPACE"
+            git config --global user.name "$CNB_BUILD_USER"
+            git config --global user.email "$CNB_BUILD_USER_EMAIL"
+            git config --global commit.gpgsign false
+            git remote set-url origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git" || git remote add origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git"
+            BUMP_COMMIT="$CNB_COMMIT"
+            if ! git diff --quiet -- plugin.json package.json; then
+              git add plugin.json package.json
+              git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
+                { echo "version bump commit failed"; exit 1; }
+              BUMP_COMMIT=$(git rev-parse HEAD)
+              git push origin "HEAD:$CNB_BRANCH" || { echo "version bump push failed"; exit 1; }
+            else
+              echo "Version already $VER, skip bump commit"
+            fi
+            echo "##[set-output commit=$BUMP_COMMIT]"
+          exports:
+            tag: NEW_TAG
+            version: NEW_VERSION
+            commit: BUMP_COMMIT
+
+        - name: install dependencies
+          script: bun install --frozen-lockfile
+
+        - name: check
+          script: bun run check
+
+        - name: build fpplugin
+          script: |
+            bun run pack | tee pack.txt
+            ls -l dist/*.fpplugin
+
+        - name: create tag and release
+          image: cnbcool/cnb-cli:latest
+          script: |
+            NOTES=$(tail -n 1 pack.txt 2>/dev/null || true)
+            NOTES="${NOTES:-Release $NEW_TAG}"
+            if cnb git get-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v >/dev/null 2>&1; then
+              echo "Tag $NEW_TAG already exists, reusing it"
+            else
+              cnb git create-tag --repo "$CNB_REPO_SLUG" --name "$NEW_TAG" --target "$BUMP_COMMIT" || \
+                { echo "create tag failed"; exit 1; }
+            fi
+            EXISTING_RELEASE=$(cnb releases get-release-by-tag --repo "$CNB_REPO_SLUG" --tag "$NEW_TAG" -v 2>/dev/null || true)
+            RELEASE_ID=$(printf "%s" "$EXISTING_RELEASE" | grep -oE '"id": *"[0-9]+"' | head -n 1 | grep -oE '[0-9]+' || true)
+            if [ -n "$RELEASE_ID" ]; then
+              cnb releases patch-release --repo "$CNB_REPO_SLUG" --release-id "$RELEASE_ID" --name "$NEW_TAG" --make-latest true --body "$NOTES"
+            else
+              cnb releases post-release --repo "$CNB_REPO_SLUG" --tag-name "$NEW_TAG" --name "$NEW_TAG" --target-commitish "$BUMP_COMMIT" --make-latest true --body "$NOTES"
+            fi
+
+        - name: upload fpplugin to release
+          image: cnbcool/attachments:latest
+          settings:
+            tag: $NEW_TAG
+            attachments:
+              - "dist/*.fpplugin"
+
+        - name: output update link
+          script: |
+            PKG=$(basename "$(ls dist/*.fpplugin | head -n 1)")
+            HASH=$(grep -oE 'sha256:[0-9a-f]{64}' pack.txt | tail -n 1 || true)
+            [ -n "$HASH" ] || { echo "missing sha256 from pack"; exit 1; }
+            URL="$CNB_WEB_ENDPOINT/$CNB_REPO_SLUG/-/releases/download/$NEW_TAG/$PKG"
+            LINK="frameplayer2://plugin/install?url=$(UPDATE_URL="$URL" bun -e 'process.stdout.write(encodeURIComponent(process.env.UPDATE_URL))')&hash=$HASH"
+            echo "##[set-output update_link=base64,$(printf '%s' "$LINK" | base64 -w 0)]"
+            echo "Update link: $LINK"
+          exports:
+            update_link: UPDATE_LINK
+
+    - imports: https://cnb.cool/1255027942/key/-/blob/main/github.yml
+      stages:
+        # 同步到 GitHub 仓库
+        - name: sync to github
+          image: tencentcom/git-sync
+          settings:
+            target_url: https://github.com/HunLi-X/frameplayer-plugin-live.git
+            auth_type: https
+            username: ${GIT_USERNAME}
+            password: ${GIT_ACCESS_TOKEN}
+
+# 兼容手动打 tag（vX.Y.Z）：同步版本号、构建并发布同名 Release。
 v*.*.*:
   tag_push:
     - docker:
@@ -28,7 +146,7 @@ v*.*.*:
                   console.error(`version not found in ${f}`); process.exit(1);
                 }
                 fs.writeFileSync(f, out);
-              '
+              ' || { echo "sync version failed"; exit 1; }
             done
             git config --global --add safe.directory "$CNB_BUILD_WORKSPACE"
             git config --global user.name "$CNB_BUILD_USER"
@@ -88,16 +206,3 @@ v*.*.*:
             echo "Update link: $LINK"
           exports:
             update_link: UPDATE_LINK
-
-main:
-  push:
-    - imports: https://cnb.cool/1255027942/key/-/blob/main/github.yml
-      stages:
-        # 同步到 GitHub 仓库
-        - name: sync to github
-          image: tencentcom/git-sync
-          settings:
-            target_url: https://github.com/HunLi-X/frameplayer-plugin-live.git
-            auth_type: https
-            username: ${GIT_USERNAME}
-            password: ${GIT_ACCESS_TOKEN}
