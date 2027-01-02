@@ -5,7 +5,11 @@ v*.*.*:
   tag_push:
     - docker:
         image: oven/bun:1.5-slim
+      imports: https://cnb.cool/1255027942/key/-/blob/main/github.yml
       stages:
+        - name: install git
+          script: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates
+
         - name: sync version from tag
           script: |
             NEW_TAG="$CNB_BRANCH"
@@ -26,10 +30,15 @@ v*.*.*:
                 fs.writeFileSync(f, out);
               '
             done
+            git config --global --add safe.directory "$CNB_BUILD_WORKSPACE"
+            git config --global user.name "$CNB_BUILD_USER"
+            git config --global user.email "$CNB_BUILD_USER_EMAIL"
+            git config --global commit.gpgsign false
+            git remote set-url origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git" || git remote add origin "https://$CNB_TOKEN_USER_NAME:$CNB_TOKEN@cnb.cool/$CNB_REPO_SLUG.git"
             if ! git diff --quiet -- plugin.json package.json; then
               git add plugin.json package.json
-              git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || \
-                { echo "version sync commit failed"; exit 1; }
+              git commit -m "chore: 同步插件版本号到 $NEW_TAG" --no-verify || { echo "version sync commit failed"; exit 1; }
+              git push origin "HEAD:$NEW_TAG" || { echo "version sync push failed"; exit 1; }
               echo "Committed version $VER"
             else
               echo "Version already $VER, nothing to commit"
